@@ -857,3 +857,22 @@ func TestStarts(t *testing.T) {
 		t.Error("a HEAD counts as a download")
 	}
 }
+
+// An empty file is where the file after it is, and may come after it in the order
+// the blob is read in: it has no bytes to be read, and is not a file left unread.
+func TestReportEmptyFiles(t *testing.T) {
+	dir := t.TempDir()
+	src := tree(t, map[string]string{"Zero.pdf": "", "Zero2.jpg": "", "alpha.txt": "alpha", "omega.txt": ""})
+	pack(t, src, filepath.Join(dir, "x.blob"), true)
+	file := clusterFile(t, dir, map[string]any{
+		"routes": map[string]any{"/x": map[string]any{"location": "x.blob", "source_original": src}}})
+	out := filepath.Join(dir, "rep")
+	said := mustRun(t, cmdReport, file, "-out", out, "-sha256", "-source")
+	if !strings.Contains(said, "nothing wrong") {
+		t.Errorf("report said:\n%s", said)
+	}
+	blobs := read(t, out+"_blobs.csv")
+	if strings.Count(blobs, ";"+sum("")+";ok") != 3 || strings.Count(blobs, ";ok") != 4 {
+		t.Errorf("blobs:\n%s", blobs)
+	}
+}

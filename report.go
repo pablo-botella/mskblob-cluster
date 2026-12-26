@@ -237,12 +237,19 @@ func hashRoute(g *cluster, st *store, name string, parallel int, say func(string
 	}
 	defer upd.Close()
 
-	pos, bad := from, 0
+	pos, bad, unread := from, 0, 0
 	var broken error
 	buf := make([]byte, 256<<10)
 	for _, e := range todo { // in the order they are in the blob
 		sum, state := "", checkedUnread
-		if broken == nil && e.Offset >= pos {
+		if e.Size == 0 {
+			// An empty file has no bytes in the blob: it is where the file after it
+			// is, and may come after it in this order. There is nothing to read.
+			sum = hex.EncodeToString(sha256.New().Sum(nil))
+			if state = checkedOK; e.CRC32 != 0 {
+				state = checkedBadCRC
+			}
+		} else if broken == nil && e.Offset >= pos {
 			if _, err := io.CopyN(io.Discard, stream, e.Offset-pos); err != nil {
 				broken = err
 			} else {
@@ -263,8 +270,11 @@ func hashRoute(g *cluster, st *store, name string, parallel int, say func(string
 				}
 			}
 		}
-		if state != checkedOK {
+		switch state {
+		case checkedBadCRC:
 			bad++
+		case checkedUnread:
+			unread++
 		}
 		if _, err := upd.Exec(sum, state, name, e.Fold); err != nil {
 			pr.end()
@@ -278,6 +288,8 @@ func hashRoute(g *cluster, st *store, name string, parallel int, say func(string
 	switch {
 	case broken != nil:
 		say("%s: the blob could not be read whole: %v", name, broken)
+	case unread != 0:
+		say("%s: %d files, %s, %s: %d could not be read, %d do not match their CRC-32", name, len(todo), mib(to-from), pr.pace(), unread, bad)
 	case bad != 0:
 		say("%s: %d files read, %s, %s: %d do not match their CRC-32", name, len(todo), mib(to-from), pr.pace(), bad)
 	default:
