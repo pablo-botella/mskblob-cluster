@@ -1,0 +1,5 @@
+__publish.bat
+*.exe
+*.db
+go.work
+go.work.sum

@@ -1,0 +1,125 @@
+# Release: runs when a v* tag lands, and only blesses tags that sit on
+# main. The gate regenerates the docs on a clean checkout (a stale
+# committed artifact fails the diff), then vets and tests. The index is
+# SQLite in C, so the binaries are built with cgo: each target on a
+# runner of its own kind, not cross-compiled from one. A binary is
+# refused unless the tag, the config's embedded version and its stamped
+# build info all agree.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history: the tag-on-main check needs origin/main
+
+      - name: tag must be on main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main || {
+            echo "::error::tag ${GITHUB_REF_NAME} is not on main"; exit 1; }
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: docs are fresh
+        # regenerate everything; if a COMMITTED artifact changes, someone
+        # edited _mkskill/ without running go generate — refuse the tag
+        run: |
+          go generate ./...
+          git diff --exit-code || {
+            echo "::error::generated docs are stale — run: go generate ./..."; exit 1; }
+
+      - run: go vet ./...
+      - run: go test ./...
+
+  build:
+    needs: verify
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { runner: ubuntu-latest,    goos: linux,   goarch: amd64, run: true }
+          - { runner: ubuntu-24.04-arm, goos: linux,   goarch: arm64, run: true }
+          - { runner: windows-latest,   goos: windows, goarch: amd64, run: true }
+          - { runner: macos-latest,     goos: darwin,  goarch: arm64, run: true }
+          # clang on macOS builds for both architectures; the amd64 binary
+          # is not run on the arm64 runner
+          - { runner: macos-latest,     goos: darwin,  goarch: amd64, run: false }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags included: go stamps bi.Main.Version from the tag
+          # NOTE: no `go generate` here — a dirty tree would stamp +dirty;
+          # the binaries embed the COMMITTED docs, which verify just proved fresh
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: build
+        env:
+          CGO_ENABLED: "1"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          bin=mskblob-cluster; [ "$GOOS" = windows ] && bin=mskblob-cluster.exe
+          mkdir -p dist
+          go build -trimpath -o "dist/$bin" .
+          echo "BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: the three versions agree
+        # `mskblob-cluster version` prints "mskblob-cluster <embed> (<buildinfo>)":
+        # the config's release number and the stamped module version must both
+        # BE the tag
+        if: matrix.run
+        run: |
+          got="$(./dist/$BIN version)"
+          echo "$got"
+          [ "$got" = "mskblob-cluster ${GITHUB_REF_NAME} (${GITHUB_REF_NAME})" ] || {
+            echo "::error::version mismatch: tag ${GITHUB_REF_NAME}, binary says: $got"; exit 1; }
+
+      - name: zip
+        run: |
+          zipname="mskblob-cluster_${{ matrix.goos }}_${{ matrix.goarch }}.zip"
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then 7z a -tzip "$zipname" "$BIN" >/dev/null
+          else zip -q "$zipname" "$BIN"; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mskblob-cluster_${{ matrix.goos }}_${{ matrix.goarch }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # gh release create
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -- *.zip > checksums.txt)
+          gh release create "$GITHUB_REF_NAME" \
+            --verify-tag --generate-notes --title "$GITHUB_REF_NAME" \
+            dist/*.zip dist/checksums.txt
