@@ -22,7 +22,7 @@ var mkskillSkill string
 var MkskillSpec = mkskill.Spec{
 	Name:        "mskblob-cluster",
 	Description: "Serves and queries a cluster of mskblob blobs, on disk or in an S3-compatible store, as one tree of files. Use when working with github.com/pablo-botella/mskblob-cluster: its cluster JSON file, routes and copies of a blob, the SQLite index, serve with tokens, addresses that expire, virtual servers by domain with static paths, paths handed to another server and certificates, routes and hosts kept in a database, reload, and the integrity report.",
-	Version:     "v0.1.0",
+	Version:     "v0.1.2",
 	Readme:      mkskillReadme,
 	Agents:      mkskillAgents,
 	Skill:       mkskillSkill,
